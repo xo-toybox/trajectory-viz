@@ -1,0 +1,1328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trajectory Log Viewer</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #c9d1d9; padding: 20px; }
+    h1 { margin-bottom: 20px; color: #58a6ff; }
+
+    .controls { display: flex; gap: 15px; margin-bottom: 20px; flex-wrap: wrap; align-items: center; }
+    .search-box { padding: 8px 12px; background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; width: 250px; }
+    .search-box:focus { outline: none; border-color: #58a6ff; }
+
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+    .filter-btn { padding: 6px 12px; background: #21262d; border: 1px solid #30363d; border-radius: 20px; color: #8b949e; cursor: pointer; font-size: 13px; transition: all 0.2s; }
+    .filter-btn:hover { border-color: #58a6ff; }
+    .filter-btn.active { background: #388bfd33; border-color: #58a6ff; color: #58a6ff; }
+
+    .timeline { position: relative; padding-left: 30px; max-height: calc(100vh - 250px); overflow-y: auto; }
+    .timeline::before { content: ''; position: absolute; left: 8px; top: 0; bottom: 0; width: 2px; background: #30363d; }
+
+    .event { position: relative; padding: 12px 16px; margin-bottom: 8px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; border-left: 3px solid var(--event-color, #30363d); transition: all 0.2s; }
+    .event:hover { border-color: #484f58; }
+    .event::before { content: ''; position: absolute; left: -26px; top: 16px; width: 12px; height: 12px; background: var(--event-color, #30363d); border-radius: 50%; border: 2px solid #0d1117; }
+    .event.highlight { background: #388bfd22; border-color: #58a6ff; }
+
+    .event-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 12px; }
+    .event-meta { display: flex; align-items: center; gap: 8px; }
+    .event-type { font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; color: var(--event-color, #8b949e); }
+    .event-tool { font-size: 12px; color: #c9d1d9; font-weight: 500; }
+    .event-time { font-size: 11px; color: #8b949e; font-family: monospace; }
+    .event-gap { font-size: 11px; color: #f0883e; margin-left: 8px; }
+    .event-content { font-size: 13px; line-height: 1.5; max-height: 150px; overflow: hidden; position: relative; }
+    .event-content.expanded { max-height: none; }
+    .event-content.truncated::after { content: ''; position: absolute; bottom: 0; left: 0; right: 0; height: 40px; background: linear-gradient(transparent, #161b22); pointer-events: none; }
+    .event-content.expanded::after { display: none; }
+    .event-content pre { background: #0d1117; padding: 8px; border-radius: 4px; overflow-x: auto; font-size: 11px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; max-height: 300px; }
+    .event-content.expanded pre { max-height: none; }
+    .event-content code { background: #21262d; padding: 2px 5px; border-radius: 3px; font-size: 12px; }
+    .expand-toggle { display: block; margin-top: 4px; color: #58a6ff; cursor: pointer; font-size: 11px; user-select: none; }
+    .expand-toggle:hover { text-decoration: underline; }
+
+    .time-gap { text-align: center; padding: 8px; color: #f0883e; font-size: 12px; margin: 4px 0; }
+
+    .event[data-type="user"] { --event-color: #3fb950; }
+    .event[data-type="assistant"] { --event-color: #a371f7; }
+    .event[data-type="tool_use"] { --event-color: #58a6ff; }
+    .event[data-type="tool_result"] { --event-color: #79c0ff; }
+    .event[data-type="tool_error"] { --event-color: #f85149; }
+    .event[data-type="error"] { --event-color: #f85149; }
+    .event[data-type="user_message"] { --event-color: #3fb950; }
+    .event[data-type="assistant_message"] { --event-color: #a371f7; }
+    .event[data-type="tool_call"] { --event-color: #58a6ff; }
+
+    .tool-block.error { border-left-color: #f85149; background: #f8514911; }
+    .tool-block.error .tool-name { color: #f85149; }
+
+    .stats { display: flex; gap: 20px; margin-bottom: 20px; padding: 12px 16px; background: #161b22; border-radius: 8px; flex-wrap: wrap; }
+    .stat { text-align: center; min-width: 80px; }
+    .stat-value { font-size: 20px; font-weight: bold; color: #58a6ff; }
+    .stat-label { font-size: 11px; color: #8b949e; }
+
+    .empty { text-align: center; padding: 60px; color: #6e7681; font-size: 14px; }
+    .drop-zone { border: 1px solid #30363d; border-radius: 12px; padding: 48px 32px; text-align: center; margin-bottom: 24px; transition: all 0.2s; background: linear-gradient(180deg, #161b22 0%, #0d1117 100%); }
+    .drop-zone:hover { border-color: #484f58; background: linear-gradient(180deg, #1c2128 0%, #0d1117 100%); }
+    .drop-zone.dragover { border-color: #58a6ff; border-style: dashed; background: #388bfd08; }
+    .drop-zone .drop-title { font-size: 16px; font-weight: 500; color: #e6edf3; margin-bottom: 6px; }
+    .drop-zone .drop-subtitle { font-size: 13px; color: #8b949e; margin-bottom: 24px; }
+    .file-input { padding: 10px 24px; background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; cursor: pointer; font-size: 13px; font-weight: 500; transition: all 0.15s; }
+    .file-input:hover { background: #30363d; border-color: #484f58; }
+    .drop-zone .log-hint { font-size: 11px; color: #484f58; margin-top: 20px; font-family: ui-monospace, monospace; }
+
+    .tool-blocks { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+    .tool-block { background: #0d1117; border-radius: 4px; padding: 8px; border-left: 2px solid #58a6ff; }
+    .tool-block.tool-result-block { border-left-color: #79c0ff; }
+    .tool-name { font-weight: 600; color: #58a6ff; font-size: 12px; margin-bottom: 4px; }
+    .tool-result-block .tool-name { color: #79c0ff; }
+
+    kbd { background: #21262d; padding: 2px 6px; border-radius: 4px; font-size: 11px; border: 1px solid #30363d; }
+    .shortcuts { font-size: 11px; color: #8b949e; margin-left: auto; }
+
+    .stat.clickable { cursor: pointer; }
+    .stat.clickable:hover { background: #21262d; border-radius: 6px; }
+
+    .tool-summary { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; padding: 12px; background: #161b22; border-radius: 8px; }
+    .tool-chip { padding: 4px 10px; background: #21262d; border-radius: 12px; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+    .tool-chip:hover { background: #30363d; }
+    .tool-chip .count { color: #58a6ff; font-weight: 600; }
+    .tool-chip .name { color: #c9d1d9; }
+
+    .thinking-block { background: #1c1c2e; border-left: 2px solid #a371f7; padding: 8px; border-radius: 4px; margin-top: 6px; font-size: 12px; color: #a89ec9; max-height: 100px; overflow: hidden; position: relative; }
+    .thinking-block.expanded { max-height: none; }
+    .thinking-block::before { content: 'thinking'; font-size: 10px; color: #a371f7; text-transform: uppercase; letter-spacing: 0.5px; display: block; margin-bottom: 4px; }
+    .thinking-block.truncated::after { content: ''; position: absolute; bottom: 0; left: 0; right: 0; height: 30px; background: linear-gradient(transparent, #1c1c2e); pointer-events: none; }
+    .thinking-toggle { color: #a371f7; font-size: 11px; cursor: pointer; margin-top: 4px; }
+    .thinking-toggle:hover { text-decoration: underline; }
+
+    .event.sidechain { border-left-width: 3px; border-left-style: dashed; opacity: 0.85; }
+    .event.sidechain::after { content: attr(data-agent); position: absolute; top: 4px; right: 8px; font-size: 10px; color: #f0883e; background: #f0883e22; padding: 2px 6px; border-radius: 4px; }
+
+    .toggle-label { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #8b949e; cursor: pointer; user-select: none; }
+    .toggle-label input { cursor: pointer; }
+
+    .compact .event[data-type="tool_use"],
+    .compact .event[data-type="tool_result"] { display: none; }
+    .compact .time-gap { display: none; }
+
+    /* Tree view styles */
+    .tree-view .event { margin-left: calc(var(--depth, 0) * 24px); }
+    .tree-view .event::before { left: calc(-26px - var(--depth, 0) * 24px); }
+    .tree-view .timeline::before { display: none; }
+    .tree-view .tree-connector { position: absolute; left: -14px; top: 0; bottom: 50%; width: 12px; border-left: 2px solid #30363d; border-bottom: 2px solid #30363d; border-bottom-left-radius: 6px; }
+    .tree-view .event.has-children::after { content: ''; position: absolute; left: -14px; top: 50%; bottom: -8px; width: 2px; background: #30363d; }
+    .tree-view .time-gap { display: none; }
+    .tree-branch { position: relative; }
+
+    .export-btn { padding: 6px 12px; background: #238636; border: none; border-radius: 6px; color: white; cursor: pointer; font-size: 12px; margin-left: auto; }
+    .export-btn:hover { background: #2ea043; }
+
+    .token-breakdown { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; padding: 12px; background: #161b22; border-radius: 8px; }
+    .token-bar { flex: 1; min-width: 150px; }
+    .token-bar-label { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 4px; }
+    .token-bar-label .name { color: #c9d1d9; }
+    .token-bar-label .value { color: #58a6ff; font-weight: 600; }
+    .token-bar-track { height: 8px; background: #21262d; border-radius: 4px; overflow: hidden; }
+    .token-bar-fill { height: 100%; border-radius: 4px; transition: width 0.3s; }
+    .token-summary { font-size: 11px; color: #8b949e; margin-top: 8px; }
+
+    /* Compare mode styles */
+    .compare-container { display: flex; gap: 16px; height: calc(100vh - 250px); }
+    .compare-panel { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .compare-panel .panel-header { display: flex; justify-content: space-between; align-items: center; padding: 8px 12px; background: #21262d; border-radius: 6px 6px 0 0; margin-bottom: 0; }
+    .compare-panel .panel-label { font-weight: 600; color: #58a6ff; font-size: 13px; }
+    .compare-panel .panel-stats { font-size: 11px; color: #8b949e; }
+    .compare-panel .timeline { flex: 1; max-height: none; border-radius: 0 0 6px 6px; border: 1px solid #30363d; border-top: none; }
+    .compare-drop { padding: 40px 20px; text-align: center; border: 2px dashed #30363d; border-radius: 8px; color: #8b949e; cursor: pointer; }
+    .compare-drop:hover { border-color: #58a6ff; }
+    .compare-drop.has-file { border-style: solid; border-color: #30363d; }
+    .compare-stats { display: flex; gap: 20px; margin-bottom: 16px; padding: 12px 16px; background: #161b22; border-radius: 8px; flex-wrap: wrap; }
+    .compare-stat { text-align: center; min-width: 100px; }
+    .compare-stat .label { font-size: 11px; color: #8b949e; margin-bottom: 4px; }
+    .compare-stat .values { display: flex; gap: 8px; justify-content: center; font-size: 14px; font-weight: 600; }
+    .compare-stat .a { color: #58a6ff; }
+    .compare-stat .b { color: #a371f7; }
+    .compare-stat .diff { font-size: 11px; color: #8b949e; }
+    .compare-stat .diff.positive { color: #f85149; }
+    .compare-stat .diff.negative { color: #3fb950; }
+
+    /* Session context bar */
+    .session-context { display: flex; gap: 16px; margin-bottom: 16px; padding: 8px 12px; background: #161b22; border-radius: 6px; font-size: 12px; color: #8b949e; flex-wrap: wrap; align-items: center; }
+    .session-context .ctx-item { display: flex; align-items: center; gap: 4px; }
+    .session-context .ctx-label { color: #6e7681; }
+    .session-context .ctx-value { color: #c9d1d9; font-family: monospace; }
+    .session-context .ctx-value.branch { color: #a371f7; }
+    .session-context .ctx-value.version { color: #8b949e; }
+
+    /* Todo tracking panel */
+    .todo-panel { margin-bottom: 16px; padding: 12px; background: #161b22; border-radius: 8px; }
+    .todo-panel-header { display: flex; align-items: center; justify-content: space-between; cursor: pointer; user-select: none; }
+    .todo-panel-title { font-size: 13px; font-weight: 600; color: #c9d1d9; display: flex; align-items: center; gap: 8px; }
+    .todo-panel-title .count { background: #238636; color: white; padding: 2px 6px; border-radius: 10px; font-size: 11px; }
+    .todo-panel-toggle { color: #8b949e; font-size: 11px; }
+    .todo-list { margin-top: 12px; display: flex; flex-direction: column; gap: 6px; }
+    .todo-list.collapsed { display: none; }
+    .todo-item { display: flex; align-items: flex-start; gap: 8px; font-size: 12px; padding: 6px 8px; background: #0d1117; border-radius: 4px; }
+    .todo-item .status { width: 16px; text-align: center; flex-shrink: 0; }
+    .todo-item .status.completed { color: #3fb950; }
+    .todo-item .status.in_progress { color: #f0883e; }
+    .todo-item .status.pending { color: #8b949e; }
+    .todo-item .content { color: #c9d1d9; flex: 1; }
+  </style>
+</head>
+<body>
+  <h1>Trajectory Log Viewer</h1>
+
+  <div class="drop-zone" id="dropZone">
+    <p class="drop-title">Drop a trajectory file here</p>
+    <p class="drop-subtitle">Supports Claude Code agent logs (.jsonl)</p>
+    <input type="file" id="fileInput" accept=".ndjson,.jsonl,.json" class="file-input">
+    <p id="logPath" class="log-hint">~/.claude/projects/*/*.jsonl</p>
+  </div>
+
+  <div class="controls" style="display: none;" id="controlsPanel">
+    <input type="text" class="search-box" id="searchBox" placeholder="Search events... (/)">
+    <label class="toggle-label"><input type="checkbox" id="compactToggle"> Compact</label>
+    <label class="toggle-label"><input type="checkbox" id="treeToggle"> Tree</label>
+    <div class="filters" id="filters"></div>
+    <div class="shortcuts"><kbd>j</kbd>/<kbd>k</kbd> navigate <kbd>/</kbd> search <kbd>e</kbd> expand <kbd>c</kbd> compact <kbd>t</kbd> tree</div>
+  </div>
+
+  <div class="stats" id="stats" style="display: none;">
+    <div class="stat"><div class="stat-value" id="totalEvents">0</div><div class="stat-label">Events</div></div>
+    <div class="stat"><div class="stat-value" id="duration">0s</div><div class="stat-label">Duration</div></div>
+    <div class="stat"><div class="stat-value" id="toolCalls">0</div><div class="stat-label">Tool Uses</div></div>
+    <div class="stat" id="errorStat" style="display: none;"><div class="stat-value" id="errorCount" style="color: #f85149;">0</div><div class="stat-label">Errors</div></div>
+    <div class="stat clickable" id="tokenBtn"><div class="stat-value" id="tokens">0</div><div class="stat-label">Tokens</div></div>
+    <div class="stat clickable" id="slowOpsBtn"><div class="stat-value" id="slowOps">0</div><div class="stat-label">Slow (>5s)</div></div>
+    <div class="stat" id="virtualStat" style="display: none;"><div class="stat-value" style="color: #3fb950;">⚡</div><div class="stat-label">Virtual</div></div>
+    <button class="export-btn" id="exportBtn">Export JSON</button>
+    <button class="export-btn" id="exportHtmlBtn" style="background: #1f6feb;">Export HTML</button>
+    <button class="export-btn" id="compareBtn" style="background: #8957e5;">Compare</button>
+  </div>
+  <div class="session-context" id="sessionContext" style="display: none;"></div>
+  <div class="todo-panel" id="todoPanel" style="display: none;"></div>
+  <div class="token-breakdown" id="tokenBreakdown" style="display: none;"></div>
+  <div class="tool-summary" id="toolSummary" style="display: none;"></div>
+
+  <div class="timeline" id="timeline"></div>
+
+  <!-- Compare mode view -->
+  <div id="compareView" style="display: none;">
+    <div class="compare-stats" id="compareStats"></div>
+    <div class="compare-container">
+      <div class="compare-panel" id="panelA">
+        <div class="panel-header">
+          <span class="panel-label">Run A</span>
+          <span class="panel-stats" id="panelAStats"></span>
+        </div>
+        <div class="timeline" id="timelineA"></div>
+      </div>
+      <div class="compare-panel" id="panelB">
+        <div class="panel-header">
+          <span class="panel-label">Run B</span>
+          <span class="panel-stats" id="panelBStats"></span>
+        </div>
+        <div class="compare-drop" id="dropB">
+          <p>Drop second file to compare</p>
+          <input type="file" id="fileInputB" accept=".ndjson,.jsonl,.json" class="file-input" style="margin-top: 12px;">
+        </div>
+        <div class="timeline" id="timelineB" style="display: none;"></div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    let events = [];
+    let normalizedEvents = [];
+    let activeFilters = new Set();
+    let searchQuery = '';
+    let selectedIndex = -1;
+
+    // Virtual scrolling state
+    const VIRTUAL_THRESHOLD = 500; // Enable virtualization above this count
+    const ITEM_HEIGHT_ESTIMATE = 120; // Estimated average event height in px
+    const BUFFER_COUNT = 20; // Extra items above/below viewport
+    let isVirtualized = false;
+    let filteredEvents = [];
+    let visibleRange = { start: 0, end: 50 };
+    let itemHeights = []; // Measured heights after render
+
+    // Compare mode state
+    let compareMode = false;
+    let eventsB = [];
+    let normalizedEventsB = [];
+    let toolUseMapB = {};
+
+    const dropZone = document.getElementById('dropZone');
+    const fileInput = document.getElementById('fileInput');
+    const timeline = document.getElementById('timeline');
+
+    // Show platform-specific log path hint
+    const logPathEl = document.getElementById('logPath');
+    const platform = (navigator.platform || '').toLowerCase();
+    const userAgent = (navigator.userAgent || '').toLowerCase();
+    let logPath = '~/.claude/projects/*/'; // default
+    if (platform.includes('mac') || userAgent.includes('macintosh') || userAgent.includes('mac os')) {
+      logPath = '~/.claude/projects/*/';
+    } else if (platform.includes('win') || userAgent.includes('windows')) {
+      logPath = '%USERPROFILE%\\.claude\\projects\\*\\';
+    }
+    logPathEl.textContent = `${logPath}*.jsonl`;
+    const filters = document.getElementById('filters');
+    const stats = document.getElementById('stats');
+    const controlsPanel = document.getElementById('controlsPanel');
+    const searchBox = document.getElementById('searchBox');
+    const toolSummary = document.getElementById('toolSummary');
+    const slowOpsBtn = document.getElementById('slowOpsBtn');
+    const compactToggle = document.getElementById('compactToggle');
+    const tokenBtn = document.getElementById('tokenBtn');
+    const tokenBreakdown = document.getElementById('tokenBreakdown');
+    const treeToggle = document.getElementById('treeToggle');
+
+    let slowOpIndices = [];
+    let toolUseMap = {}; // id → {name, input, eventIndex}
+    let treeMode = false;
+    let uuidMap = {}; // uuid → event
+    let childrenMap = {}; // uuid → [child events]
+
+    // Compact mode toggle
+    compactToggle.addEventListener('change', () => {
+      timeline.classList.toggle('compact', compactToggle.checked);
+    });
+
+    // Token breakdown toggle
+    let tokenBreakdownVisible = false;
+    tokenBtn.addEventListener('click', () => {
+      tokenBreakdownVisible = !tokenBreakdownVisible;
+      tokenBreakdown.style.display = tokenBreakdownVisible ? 'flex' : 'none';
+    });
+
+    // Tree view toggle
+    treeToggle.addEventListener('change', () => {
+      treeMode = treeToggle.checked;
+      timeline.classList.toggle('tree-view', treeMode);
+      renderTimeline();
+    });
+
+    // Export filtered events as JSON
+    document.getElementById('exportBtn').addEventListener('click', () => {
+      let filtered = normalizedEvents.filter(e => activeFilters.has(e.type));
+      if (searchQuery) {
+        filtered = filtered.filter(e =>
+          (e.content && e.content.toLowerCase().includes(searchQuery)) ||
+          (e.toolUses && e.toolUses.some(t => t.name.toLowerCase().includes(searchQuery)))
+        );
+      }
+      const blob = new Blob([JSON.stringify(filtered, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'trajectory-export.json';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // Export as standalone HTML
+    document.getElementById('exportHtmlBtn').addEventListener('click', () => {
+      let filtered = normalizedEvents.filter(e => activeFilters.has(e.type));
+      if (searchQuery) {
+        filtered = filtered.filter(e =>
+          (e.content && e.content.toLowerCase().includes(searchQuery)) ||
+          (e.toolUses && e.toolUses.some(t => t.name.toLowerCase().includes(searchQuery)))
+        );
+      }
+      const html = generateShareableHtml(filtered);
+      const blob = new Blob([html], { type: 'text/html' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'trajectory-share.html';
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    // Compare mode toggle
+    document.getElementById('compareBtn').addEventListener('click', () => {
+      compareMode = !compareMode;
+      document.getElementById('compareBtn').textContent = compareMode ? 'Exit Compare' : 'Compare';
+      document.getElementById('compareBtn').style.background = compareMode ? '#da3633' : '#8957e5';
+
+      if (compareMode) {
+        // Enter compare mode
+        timeline.style.display = 'none';
+        toolSummary.style.display = 'none';
+        tokenBreakdown.style.display = 'none';
+        document.getElementById('compareView').style.display = 'block';
+
+        // Render Run A in left panel
+        renderComparePanel('A', normalizedEvents, toolUseMap);
+      } else {
+        // Exit compare mode
+        timeline.style.display = 'block';
+        document.getElementById('compareView').style.display = 'none';
+        eventsB = [];
+        normalizedEventsB = [];
+        toolUseMapB = {};
+        document.getElementById('dropB').style.display = 'block';
+        document.getElementById('timelineB').style.display = 'none';
+      }
+    });
+
+    // Compare mode: load second file
+    const dropB = document.getElementById('dropB');
+    const fileInputB = document.getElementById('fileInputB');
+
+    dropB.addEventListener('dragover', (e) => { e.preventDefault(); dropB.style.borderColor = '#58a6ff'; });
+    dropB.addEventListener('dragleave', () => { dropB.style.borderColor = '#30363d'; });
+    dropB.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropB.style.borderColor = '#30363d';
+      if (e.dataTransfer.files[0]) loadFileB(e.dataTransfer.files[0]);
+    });
+    fileInputB.addEventListener('change', (e) => { if (e.target.files[0]) loadFileB(e.target.files[0]); });
+
+    function loadFileB(file) {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const lines = e.target.result.trim().split('\n');
+        eventsB = lines.map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+        toolUseMapB = {};
+        normalizedEventsB = eventsB.map((evt, i) => normalizeEventForCompare(evt, i, toolUseMapB));
+
+        // Hide drop zone, show timeline
+        dropB.style.display = 'none';
+        document.getElementById('timelineB').style.display = 'block';
+
+        // Render Run B
+        renderComparePanel('B', normalizedEventsB, toolUseMapB);
+        renderCompareStats();
+      };
+      reader.readAsText(file);
+    }
+
+    function normalizeEventForCompare(raw, eventIndex, tuMap) {
+      // Reuse normalizeEvent but with separate toolUseMap
+      if (raw.timestamp && raw.message) {
+        const ts = new Date(raw.timestamp).getTime();
+        const msg = raw.message;
+
+        if (raw.type === 'assistant' && Array.isArray(msg.content)) {
+          const toolUses = msg.content.filter(c => c.type === 'tool_use');
+          const textParts = msg.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+          const thinkingParts = msg.content.filter(c => c.type === 'thinking').map(c => c.thinking);
+
+          toolUses.forEach(t => { if (t.id) tuMap[t.id] = { name: t.name, input: t.input, eventIndex }; });
+
+          return {
+            type: toolUses.length ? 'tool_use' : 'assistant', ts, content: textParts,
+            thinking: thinkingParts.length ? thinkingParts.join('\n') : null,
+            toolUses: toolUses.map(t => ({ id: t.id, name: t.name, input: t.input })),
+            tokens: msg.usage ? (msg.usage.input_tokens + msg.usage.output_tokens) : 0,
+            model: msg.model, isSidechain: raw.isSidechain, agentId: raw.agentId, raw
+          };
+        }
+
+        if (raw.type === 'user') {
+          if (Array.isArray(msg.content)) {
+            const toolResults = msg.content.filter(c => c.type === 'tool_result');
+            const textParts = msg.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+            if (toolResults.length) {
+              const hasError = toolResults.some(tr => tr.is_error);
+              return {
+                type: hasError ? 'tool_error' : 'tool_result', ts,
+                toolResults: toolResults.map(tr => ({
+                  toolUseId: tr.tool_use_id,
+                  content: typeof tr.content === 'string' ? tr.content : JSON.stringify(tr.content),
+                  isError: tr.is_error || false
+                })), raw
+              };
+            }
+            return { type: 'user', ts, content: textParts, raw };
+          }
+          return { type: 'user', ts, content: typeof msg.content === 'string' ? msg.content : '', raw };
+        }
+        return { type: raw.type || 'unknown', ts, content: JSON.stringify(msg), raw };
+      }
+      const ts = typeof raw.ts === 'number' ? raw.ts : new Date(raw.ts || raw.timestamp).getTime();
+      return { type: raw.type || 'unknown', ts, content: raw.content || raw.message || '', raw };
+    }
+
+    function renderComparePanel(panel, events, tuMap) {
+      const timelineEl = document.getElementById('timeline' + panel);
+      const statsEl = document.getElementById('panel' + panel + 'Stats');
+
+      // Calculate stats
+      const duration = events.length >= 2
+        ? ((events[events.length-1].ts - events[0].ts) / 1000).toFixed(0) + 's'
+        : '0s';
+      let tokens = 0;
+      events.forEach(e => { if (e.raw?.message?.usage) tokens += (e.raw.message.usage.input_tokens || 0) + (e.raw.message.usage.output_tokens || 0); });
+      const toolCount = events.filter(e => e.type === 'tool_use' || e.toolUses?.length).length;
+
+      statsEl.textContent = `${events.length} events • ${duration} • ${toolCount} tools • ${tokens > 1000 ? (tokens/1000).toFixed(1) + 'k' : tokens} tokens`;
+
+      // Render events (simplified, no virtualization)
+      let html = '';
+      events.forEach((event, i) => {
+        const time = new Date(event.ts).toLocaleTimeString();
+        let content = escapeHtml(event.content || '');
+
+        if (event.toolUses?.length) {
+          event.toolUses.forEach(t => {
+            content += `<div class="tool-block"><div class="tool-name">${t.name}</div></div>`;
+          });
+        }
+        if (event.toolResults?.length) {
+          event.toolResults.forEach(tr => {
+            const linked = tuMap[tr.toolUseId];
+            const cls = tr.isError ? ' error' : '';
+            content += `<div class="tool-block tool-result-block${cls}"><div class="tool-name">${tr.isError ? '✗' : '←'} ${linked?.name || 'result'}</div></div>`;
+          });
+        }
+
+        const typeName = event.type.replace(/_/g, ' ');
+        html += `<div class="event" data-type="${event.type}">
+          <div class="event-header"><span class="event-type">${typeName}</span><span class="event-time">${time}</span></div>
+          <div class="event-content">${content || '<em style="color:#8b949e">empty</em>'}</div>
+        </div>`;
+      });
+
+      timelineEl.innerHTML = html || '<div class="empty">No events</div>';
+    }
+
+    // Sync scrolling between compare panels
+    let syncScrolling = false;
+    function setupSyncScroll() {
+      const timelineA = document.getElementById('timelineA');
+      const timelineB = document.getElementById('timelineB');
+
+      function syncScroll(source, target) {
+        if (syncScrolling) return;
+        syncScrolling = true;
+        // Sync by percentage of scroll
+        const pct = source.scrollTop / (source.scrollHeight - source.clientHeight || 1);
+        target.scrollTop = pct * (target.scrollHeight - target.clientHeight);
+        requestAnimationFrame(() => { syncScrolling = false; });
+      }
+
+      timelineA.addEventListener('scroll', () => syncScroll(timelineA, timelineB), { passive: true });
+      timelineB.addEventListener('scroll', () => syncScroll(timelineB, timelineA), { passive: true });
+    }
+    setupSyncScroll();
+
+    function renderCompareStats() {
+      const statsEl = document.getElementById('compareStats');
+
+      // Stats for A
+      const durationA = normalizedEvents.length >= 2 ? (normalizedEvents[normalizedEvents.length-1].ts - normalizedEvents[0].ts) / 1000 : 0;
+      let tokensA = 0;
+      normalizedEvents.forEach(e => { if (e.raw?.message?.usage) tokensA += (e.raw.message.usage.input_tokens || 0) + (e.raw.message.usage.output_tokens || 0); });
+      const toolsA = normalizedEvents.filter(e => e.type === 'tool_use' || e.toolUses?.length).length;
+
+      // Stats for B
+      const durationB = normalizedEventsB.length >= 2 ? (normalizedEventsB[normalizedEventsB.length-1].ts - normalizedEventsB[0].ts) / 1000 : 0;
+      let tokensB = 0;
+      normalizedEventsB.forEach(e => { if (e.raw?.message?.usage) tokensB += (e.raw.message.usage.input_tokens || 0) + (e.raw.message.usage.output_tokens || 0); });
+      const toolsB = normalizedEventsB.filter(e => e.type === 'tool_use' || e.toolUses?.length).length;
+
+      function diffClass(a, b) { return a > b ? 'positive' : a < b ? 'negative' : ''; }
+      function diffText(a, b) {
+        const d = b - a;
+        if (d === 0) return '';
+        return d > 0 ? `+${d > 1000 ? (d/1000).toFixed(1) + 'k' : d}` : `${d > -1000 ? d : (d/1000).toFixed(1) + 'k'}`;
+      }
+
+      statsEl.innerHTML = `
+        <div class="compare-stat">
+          <div class="label">Events</div>
+          <div class="values"><span class="a">${normalizedEvents.length}</span> vs <span class="b">${normalizedEventsB.length}</span></div>
+          <div class="diff ${diffClass(normalizedEvents.length, normalizedEventsB.length)}">${diffText(normalizedEvents.length, normalizedEventsB.length)}</div>
+        </div>
+        <div class="compare-stat">
+          <div class="label">Duration</div>
+          <div class="values"><span class="a">${durationA.toFixed(0)}s</span> vs <span class="b">${durationB.toFixed(0)}s</span></div>
+          <div class="diff ${diffClass(durationA, durationB)}">${diffText(Math.round(durationA), Math.round(durationB))}s</div>
+        </div>
+        <div class="compare-stat">
+          <div class="label">Tool Calls</div>
+          <div class="values"><span class="a">${toolsA}</span> vs <span class="b">${toolsB}</span></div>
+          <div class="diff ${diffClass(toolsA, toolsB)}">${diffText(toolsA, toolsB)}</div>
+        </div>
+        <div class="compare-stat">
+          <div class="label">Tokens</div>
+          <div class="values"><span class="a">${tokensA > 1000 ? (tokensA/1000).toFixed(1) + 'k' : tokensA}</span> vs <span class="b">${tokensB > 1000 ? (tokensB/1000).toFixed(1) + 'k' : tokensB}</span></div>
+          <div class="diff ${diffClass(tokensA, tokensB)}">${diffText(tokensA, tokensB)}</div>
+        </div>
+      `;
+    }
+
+    // Drag and drop
+    dropZone.addEventListener('dragover', (e) => { e.preventDefault(); dropZone.classList.add('dragover'); });
+    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+    dropZone.addEventListener('drop', (e) => {
+      e.preventDefault();
+      dropZone.classList.remove('dragover');
+      if (e.dataTransfer.files[0]) loadFile(e.dataTransfer.files[0]);
+    });
+    fileInput.addEventListener('change', (e) => { if (e.target.files[0]) loadFile(e.target.files[0]); });
+
+    // Search
+    searchBox.addEventListener('input', (e) => { searchQuery = e.target.value.toLowerCase(); renderTimeline(); });
+
+    // Keyboard navigation
+    document.addEventListener('keydown', (e) => {
+      if (e.target === searchBox) {
+        if (e.key === 'Escape') { searchBox.blur(); e.preventDefault(); }
+        return;
+      }
+      if (e.key === '/') { searchBox.focus(); e.preventDefault(); }
+      else if (e.key === 'j') navigate(1);
+      else if (e.key === 'k') navigate(-1);
+      else if (e.key === 'e') toggleExpand();
+      else if (e.key === 'c') { compactToggle.checked = !compactToggle.checked; compactToggle.dispatchEvent(new Event('change')); }
+      else if (e.key === 't') { treeToggle.checked = !treeToggle.checked; treeToggle.dispatchEvent(new Event('change')); }
+    });
+
+    function navigate(dir) {
+      if (!filteredEvents.length) return;
+
+      // Update selection index based on filtered events, not DOM elements
+      selectedIndex = Math.max(0, Math.min(filteredEvents.length - 1, selectedIndex + dir));
+
+      if (isVirtualized) {
+        // For virtualized: scroll to make selected item visible, then re-render
+        const scrollTarget = selectedIndex * ITEM_HEIGHT_ESTIMATE;
+        timeline.scrollTop = scrollTarget - timeline.clientHeight / 2;
+        // Re-render will happen via scroll handler, then highlight
+        requestAnimationFrame(() => {
+          timeline.querySelectorAll('.event').forEach(el => {
+            const idx = parseInt(el.dataset.index);
+            el.classList.toggle('highlight', idx === selectedIndex);
+          });
+        });
+      } else {
+        // Standard: find element and scroll
+        const items = timeline.querySelectorAll('.event');
+        items.forEach(el => {
+          const idx = parseInt(el.dataset.index);
+          el.classList.toggle('highlight', idx === selectedIndex);
+        });
+        const targetEl = timeline.querySelector(`.event[data-index="${selectedIndex}"]`);
+        targetEl?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    }
+
+    function toggleExpand() {
+      // Find selected element by data-index, works for both modes
+      const targetEl = timeline.querySelector(`.event[data-index="${selectedIndex}"]`);
+      if (targetEl) {
+        targetEl.querySelector('.event-content')?.classList.toggle('expanded');
+      }
+    }
+
+    function loadFile(file) {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const lines = e.target.result.trim().split('\n');
+        events = lines.map(line => { try { return JSON.parse(line); } catch { return null; } }).filter(Boolean);
+        toolUseMap = {};
+        uuidMap = {};
+        childrenMap = {};
+        normalizedEvents = events.map((e, i) => normalizeEvent(e, i));
+
+        // Build tree structure
+        normalizedEvents.forEach(evt => {
+          if (evt.uuid) uuidMap[evt.uuid] = evt;
+        });
+        normalizedEvents.forEach(evt => {
+          if (evt.parentUuid && uuidMap[evt.parentUuid]) {
+            if (!childrenMap[evt.parentUuid]) childrenMap[evt.parentUuid] = [];
+            childrenMap[evt.parentUuid].push(evt);
+          }
+        });
+
+        const types = [...new Set(normalizedEvents.map(e => e.type))];
+        activeFilters = new Set(types);
+        renderFilters(types);
+        renderTimeline();
+        updateStats();
+        updateSessionContext();
+        updateTodoPanel();
+        dropZone.style.display = 'none';
+        stats.style.display = 'flex';
+        controlsPanel.style.display = 'flex';
+      };
+      reader.readAsText(file);
+    }
+
+    function updateSessionContext() {
+      const sessionContext = document.getElementById('sessionContext');
+      // Find first event with session metadata
+      const sessionEvent = events.find(e => e.cwd || e.gitBranch || e.version);
+      // Find session summary (from summary events)
+      const summaryEvent = events.find(e => e.type === 'summary' && e.summary);
+
+      if (!sessionEvent && !summaryEvent) {
+        sessionContext.style.display = 'none';
+        return;
+      }
+
+      let html = '';
+      if (summaryEvent?.summary) {
+        html += `<div class="ctx-item" style="flex-basis: 100%; margin-bottom: 4px;"><span class="ctx-value" style="font-weight: 500; color: #e6edf3;">${escapeHtml(summaryEvent.summary)}</span></div>`;
+      }
+      if (sessionEvent?.cwd) {
+        // Shorten home directory
+        const cwd = sessionEvent.cwd.replace(/^\/Users\/[^/]+/, '~').replace(/^\/home\/[^/]+/, '~');
+        html += `<div class="ctx-item"><span class="ctx-label">📁</span><span class="ctx-value">${escapeHtml(cwd)}</span></div>`;
+      }
+      if (sessionEvent?.gitBranch) {
+        html += `<div class="ctx-item"><span class="ctx-label">⎇</span><span class="ctx-value branch">${escapeHtml(sessionEvent.gitBranch)}</span></div>`;
+      }
+      if (sessionEvent?.version) {
+        html += `<div class="ctx-item"><span class="ctx-label">v</span><span class="ctx-value version">${escapeHtml(sessionEvent.version)}</span></div>`;
+      }
+
+      if (html) {
+        sessionContext.innerHTML = html;
+        sessionContext.style.display = 'flex';
+      } else {
+        sessionContext.style.display = 'none';
+      }
+    }
+
+    function updateTodoPanel() {
+      const todoPanel = document.getElementById('todoPanel');
+      // Find the last event with a non-empty todos array
+      const eventsWithTodos = events.filter(e => e.todos && e.todos.length > 0);
+      if (!eventsWithTodos.length) {
+        todoPanel.style.display = 'none';
+        return;
+      }
+
+      // Get the final state of todos
+      const finalTodos = eventsWithTodos[eventsWithTodos.length - 1].todos;
+      const completedCount = finalTodos.filter(t => t.status === 'completed').length;
+
+      let todosHtml = finalTodos.map(todo => {
+        const statusIcon = todo.status === 'completed' ? '✓' : todo.status === 'in_progress' ? '●' : '○';
+        return `<div class="todo-item">
+          <span class="status ${todo.status}">${statusIcon}</span>
+          <span class="content">${escapeHtml(todo.content || todo.activeForm || '')}</span>
+        </div>`;
+      }).join('');
+
+      todoPanel.innerHTML = `
+        <div class="todo-panel-header" onclick="this.nextElementSibling.classList.toggle('collapsed');this.querySelector('.todo-panel-toggle').textContent=this.nextElementSibling.classList.contains('collapsed')?'▶':'▼'">
+          <div class="todo-panel-title">📋 Todos <span class="count">${completedCount}/${finalTodos.length}</span></div>
+          <span class="todo-panel-toggle">▼</span>
+        </div>
+        <div class="todo-list">${todosHtml}</div>`;
+      todoPanel.style.display = 'block';
+    }
+
+    // Normalize different trajectory formats to a common structure
+    function normalizeEvent(raw, eventIndex) {
+      // Claude Code format
+      if (raw.timestamp && raw.message) {
+        const ts = new Date(raw.timestamp).getTime();
+        const msg = raw.message;
+
+        // Extract tool uses and thinking from assistant messages
+        if (raw.type === 'assistant' && Array.isArray(msg.content)) {
+          const toolUses = msg.content.filter(c => c.type === 'tool_use');
+          const textParts = msg.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+          const thinkingParts = msg.content.filter(c => c.type === 'thinking').map(c => c.thinking);
+
+          // Build tool use map for linking
+          toolUses.forEach(t => {
+            if (t.id) {
+              toolUseMap[t.id] = { name: t.name, input: t.input, eventIndex };
+            }
+          });
+
+          return {
+            type: toolUses.length ? 'tool_use' : 'assistant',
+            ts,
+            content: textParts,
+            thinking: thinkingParts.length ? thinkingParts.join('\n') : null,
+            toolUses: toolUses.map(t => ({ id: t.id, name: t.name, input: t.input })),
+            tokens: msg.usage ? (msg.usage.input_tokens + msg.usage.output_tokens) : 0,
+            cacheRead: msg.usage?.cache_read_input_tokens || 0,
+            model: msg.model,
+            isSidechain: raw.isSidechain,
+            agentId: raw.agentId,
+            uuid: raw.uuid,
+            parentUuid: raw.parentUuid,
+            raw
+          };
+        }
+
+        // User message - may contain tool_result blocks
+        if (raw.type === 'user') {
+          if (Array.isArray(msg.content)) {
+            const toolResults = msg.content.filter(c => c.type === 'tool_result');
+            const textParts = msg.content.filter(c => c.type === 'text').map(c => c.text).join('\n');
+
+            if (toolResults.length) {
+              const hasError = toolResults.some(tr => tr.is_error);
+              return {
+                type: hasError ? 'tool_error' : 'tool_result',
+                ts,
+                toolResults: toolResults.map(tr => ({
+                  toolUseId: tr.tool_use_id,
+                  content: typeof tr.content === 'string' ? tr.content :
+                    Array.isArray(tr.content) ? tr.content.map(c => c.text || '').join('\n') :
+                    JSON.stringify(tr.content),
+                  isError: tr.is_error || false
+                })),
+                uuid: raw.uuid,
+                parentUuid: raw.parentUuid,
+                raw
+              };
+            }
+            return { type: 'user', ts, content: textParts, uuid: raw.uuid, parentUuid: raw.parentUuid, raw };
+          }
+          const content = typeof msg.content === 'string' ? msg.content : '';
+          return { type: 'user', ts, content, uuid: raw.uuid, parentUuid: raw.parentUuid, raw };
+        }
+
+        return { type: raw.type || 'unknown', ts, content: JSON.stringify(msg), uuid: raw.uuid, parentUuid: raw.parentUuid, raw };
+      }
+
+      // Simple format (ts in ms, type, content/name)
+      const ts = typeof raw.ts === 'number' ? raw.ts : new Date(raw.ts || raw.timestamp).getTime();
+      return {
+        type: raw.type || 'unknown',
+        ts,
+        content: raw.content || raw.message || raw.result || '',
+        toolName: raw.name,
+        toolArgs: raw.args,
+        uuid: raw.uuid,
+        parentUuid: raw.parentUuid,
+        raw
+      };
+    }
+
+    function renderFilters(types) {
+      const colors = { user: '#3fb950', assistant: '#a371f7', tool_use: '#58a6ff', tool_result: '#79c0ff', tool_error: '#f85149', error: '#f85149' };
+      filters.innerHTML = types.map(type =>
+        `<button class="filter-btn active" data-type="${type}" style="--btn-color: ${colors[type] || '#8b949e'}">${type.replace(/_/g, ' ')}</button>`
+      ).join('');
+
+      filters.querySelectorAll('.filter-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const type = btn.dataset.type;
+          activeFilters.has(type) ? activeFilters.delete(type) : activeFilters.add(type);
+          btn.classList.toggle('active');
+          renderTimeline();
+        });
+      });
+    }
+
+    // Calculate depth in conversation tree
+    function getDepth(event) {
+      let depth = 0;
+      let current = event;
+      const seen = new Set();
+      while (current?.parentUuid && !seen.has(current.parentUuid)) {
+        seen.add(current.parentUuid);
+        current = uuidMap[current.parentUuid];
+        depth++;
+      }
+      return Math.min(depth, 10); // Cap at 10 levels
+    }
+
+    // Render a single event to HTML
+    function renderEventHtml(event, i, prevTs) {
+      let html = '';
+
+      // Show time gaps > 5s (only in non-virtual mode or first visible)
+      if (prevTs && event.ts - prevTs > 5000) {
+        const gap = ((event.ts - prevTs) / 1000).toFixed(1);
+        html += `<div class="time-gap">⏱ ${gap}s gap</div>`;
+      }
+
+      const time = new Date(event.ts).toLocaleTimeString();
+      let content = escapeHtml(event.content || '');
+
+      // Tool uses
+      if (event.toolUses && event.toolUses.length) {
+        content += '<div class="tool-blocks">';
+        event.toolUses.forEach(t => {
+          content += `<div class="tool-block" data-tool-id="${t.id || ''}"><div class="tool-name">${t.name}</div>`;
+          if (t.input) content += `<pre>${escapeHtml(JSON.stringify(t.input, null, 2))}</pre>`;
+          content += '</div>';
+        });
+        content += '</div>';
+      }
+
+      // Tool results - show linked tool name
+      if (event.toolResults && event.toolResults.length) {
+        content = '<div class="tool-blocks">';
+        event.toolResults.forEach(tr => {
+          const linked = toolUseMap[tr.toolUseId];
+          const toolName = linked ? linked.name : 'unknown';
+          const errorClass = tr.isError ? ' error' : '';
+          content += `<div class="tool-block tool-result-block${errorClass}" data-tool-id="${tr.toolUseId || ''}">`;
+          content += `<div class="tool-name">${tr.isError ? '✗' : '←'} ${toolName}</div>`;
+          content += `<pre>${escapeHtml(tr.content?.substring(0, 2000) || '')}${tr.content?.length > 2000 ? '\n... (truncated)' : ''}</pre>`;
+          content += '</div>';
+        });
+        content += '</div>';
+      }
+
+      // Simple format tool result
+      if (event.toolName && event.type !== 'tool_use') {
+        content = `<code>${event.toolName}</code> ${content}`;
+      }
+      if (event.toolArgs) {
+        content += `<pre>${escapeHtml(JSON.stringify(event.toolArgs, null, 2))}</pre>`;
+      }
+
+      // Thinking blocks
+      if (event.thinking) {
+        const thinkingTrunc = event.thinking.length > 300;
+        content += `<div class="thinking-block${thinkingTrunc ? ' truncated' : ''}">${escapeHtml(event.thinking)}</div>`;
+        if (thinkingTrunc) {
+          content += `<span class="thinking-toggle" onclick="this.previousElementSibling.classList.toggle('expanded');this.previousElementSibling.classList.toggle('truncated');this.textContent=this.textContent==='show more'?'show less':'show more'">show more</span>`;
+        }
+      }
+
+      const typeName = event.type.replace(/_/g, ' ');
+      let toolLabel = '';
+      if (event.toolUses?.length) {
+        toolLabel = `(${event.toolUses.map(t => t.name).join(', ')})`;
+      } else if (event.toolResults?.length) {
+        const names = event.toolResults.map(tr => toolUseMap[tr.toolUseId]?.name || '?').join(', ');
+        toolLabel = `(${names})`;
+      }
+
+      const sidechainClass = event.isSidechain ? ' sidechain' : '';
+      const agentAttr = event.agentId ? ` data-agent="${event.agentId}"` : '';
+
+      // Tree mode: calculate depth and children
+      let depthStyle = '';
+      let hasChildrenClass = '';
+      if (treeMode && event.uuid) {
+        const depth = getDepth(event);
+        depthStyle = ` style="--depth: ${depth}"`;
+        if (childrenMap[event.uuid]?.length) {
+          hasChildrenClass = ' has-children';
+        }
+      }
+
+      html += `
+        <div class="event${sidechainClass}${hasChildrenClass}" data-type="${event.type}" data-index="${i}"${agentAttr}${depthStyle}>
+          ${treeMode ? '<div class="tree-connector"></div>' : ''}
+          <div class="event-header">
+            <div class="event-meta">
+              <span class="event-type">${typeName}</span>
+              ${toolLabel ? `<span class="event-tool">${toolLabel}</span>` : ''}
+            </div>
+            <span class="event-time">${time}</span>
+          </div>
+          <div class="event-content">${content || '<em style="color:#8b949e">empty</em>'}</div>
+        </div>`;
+
+      return html;
+    }
+
+    // Post-process rendered events (add expand toggles, click handlers)
+    function postProcessEvents() {
+      // Detect truncated content and add expand toggle
+      timeline.querySelectorAll('.event-content').forEach(el => {
+        if (el.scrollHeight > el.clientHeight + 10 && !el.parentElement.querySelector('.expand-toggle')) {
+          el.classList.add('truncated');
+          const toggle = document.createElement('span');
+          toggle.className = 'expand-toggle';
+          toggle.textContent = '▼ Show more';
+          toggle.addEventListener('click', (e) => {
+            e.stopPropagation();
+            el.classList.toggle('expanded');
+            el.classList.remove('truncated');
+            toggle.textContent = el.classList.contains('expanded') ? '▲ Show less' : '▼ Show more';
+            if (!el.classList.contains('expanded')) el.classList.add('truncated');
+          });
+          el.parentElement.appendChild(toggle);
+        }
+      });
+
+      // Click to select
+      timeline.querySelectorAll('.event').forEach(el => {
+        if (el._hasClickHandler) return;
+        el._hasClickHandler = true;
+        el.addEventListener('click', (e) => {
+          if (e.target.classList.contains('expand-toggle')) return;
+          selectedIndex = parseInt(el.dataset.index);
+          timeline.querySelectorAll('.event').forEach((ev, j) => {
+            const evIndex = parseInt(ev.dataset.index);
+            ev.classList.toggle('highlight', evIndex === selectedIndex);
+          });
+        });
+      });
+    }
+
+    // Calculate visible range based on scroll position
+    function calculateVisibleRange() {
+      const scrollTop = timeline.scrollTop;
+      const viewportHeight = timeline.clientHeight;
+
+      // Estimate which items are visible
+      const startIndex = Math.max(0, Math.floor(scrollTop / ITEM_HEIGHT_ESTIMATE) - BUFFER_COUNT);
+      const visibleCount = Math.ceil(viewportHeight / ITEM_HEIGHT_ESTIMATE);
+      const endIndex = Math.min(filteredEvents.length, startIndex + visibleCount + BUFFER_COUNT * 2);
+
+      return { start: startIndex, end: endIndex };
+    }
+
+    // Render only visible portion (virtual scrolling)
+    function renderVirtualWindow() {
+      const newRange = calculateVisibleRange();
+
+      // Only re-render if range changed significantly
+      if (newRange.start === visibleRange.start && newRange.end === visibleRange.end) return;
+      visibleRange = newRange;
+
+      const totalHeight = filteredEvents.length * ITEM_HEIGHT_ESTIMATE;
+      const topPadding = visibleRange.start * ITEM_HEIGHT_ESTIMATE;
+      const bottomPadding = Math.max(0, totalHeight - (visibleRange.end * ITEM_HEIGHT_ESTIMATE));
+
+      let html = `<div class="virtual-spacer-top" style="height: ${topPadding}px;"></div>`;
+
+      let prevTs = visibleRange.start > 0 ? filteredEvents[visibleRange.start - 1]?.ts : null;
+      for (let i = visibleRange.start; i < visibleRange.end && i < filteredEvents.length; i++) {
+        const event = filteredEvents[i];
+        html += renderEventHtml(event, i, prevTs);
+        prevTs = event.ts;
+      }
+
+      html += `<div class="virtual-spacer-bottom" style="height: ${bottomPadding}px;"></div>`;
+
+      timeline.innerHTML = html;
+      postProcessEvents();
+    }
+
+    // Scroll handler for virtual scrolling
+    let scrollTimeout = null;
+    function handleVirtualScroll() {
+      if (!isVirtualized) return;
+      if (scrollTimeout) cancelAnimationFrame(scrollTimeout);
+      scrollTimeout = requestAnimationFrame(renderVirtualWindow);
+    }
+
+    function renderTimeline() {
+      // Filter events
+      filteredEvents = normalizedEvents.filter(e => activeFilters.has(e.type));
+      if (searchQuery) {
+        filteredEvents = filteredEvents.filter(e =>
+          (e.content && e.content.toLowerCase().includes(searchQuery)) ||
+          (e.toolName && e.toolName.toLowerCase().includes(searchQuery)) ||
+          (e.toolUses && e.toolUses.some(t => t.name.toLowerCase().includes(searchQuery)))
+        );
+      }
+
+      if (!filteredEvents.length) {
+        timeline.innerHTML = '<div class="empty">No events match filters</div>';
+        isVirtualized = false;
+        return;
+      }
+
+      // Use virtual scrolling for large datasets
+      isVirtualized = filteredEvents.length > VIRTUAL_THRESHOLD;
+      document.getElementById('virtualStat').style.display = isVirtualized ? 'block' : 'none';
+
+      if (isVirtualized) {
+        visibleRange = { start: 0, end: Math.min(50, filteredEvents.length) };
+        renderVirtualWindow();
+        timeline.removeEventListener('scroll', handleVirtualScroll);
+        timeline.addEventListener('scroll', handleVirtualScroll, { passive: true });
+      } else {
+        // Standard rendering for smaller datasets
+        timeline.removeEventListener('scroll', handleVirtualScroll);
+        let html = '';
+        let prevTs = null;
+
+        filteredEvents.forEach((event, i) => {
+          html += renderEventHtml(event, i, prevTs);
+          prevTs = event.ts;
+        });
+
+        timeline.innerHTML = html;
+        postProcessEvents();
+      }
+
+      selectedIndex = -1;
+    }
+
+    function escapeHtml(str) {
+      if (!str) return '';
+      return str.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function updateStats() {
+      document.getElementById('totalEvents').textContent = normalizedEvents.length;
+
+      const toolUseCount = normalizedEvents.filter(e => e.type === 'tool_use' || e.toolUses?.length).length;
+      document.getElementById('toolCalls').textContent = toolUseCount;
+
+      // Count errors
+      const errorCount = normalizedEvents.filter(e => e.type === 'tool_error').length;
+      document.getElementById('errorCount').textContent = errorCount;
+      document.getElementById('errorStat').style.display = errorCount > 0 ? 'block' : 'none';
+
+      // Token stats by model
+      const tokensByModel = {};
+      let inputTokens = 0, outputTokens = 0, cachedTokens = 0;
+      normalizedEvents.forEach(e => {
+        if (e.raw?.message?.usage) {
+          const u = e.raw.message.usage;
+          inputTokens += u.input_tokens || 0;
+          outputTokens += u.output_tokens || 0;
+          cachedTokens += u.cache_read_input_tokens || 0;
+          const model = e.model || 'unknown';
+          tokensByModel[model] = (tokensByModel[model] || 0) + (u.input_tokens || 0) + (u.output_tokens || 0);
+        }
+      });
+      const totalTokens = inputTokens + outputTokens;
+      document.getElementById('tokens').textContent = totalTokens > 1000 ? `${(totalTokens/1000).toFixed(1)}k` : totalTokens;
+
+      // Token breakdown UI
+      const maxTokens = Math.max(...Object.values(tokensByModel), 1);
+      const colors = ['#58a6ff', '#3fb950', '#a371f7', '#f0883e', '#79c0ff'];
+      let breakdownHtml = Object.entries(tokensByModel).map(([model, tokens], i) => {
+        const pct = (tokens / maxTokens * 100).toFixed(0);
+        const color = colors[i % colors.length];
+        const displayTokens = tokens > 1000 ? `${(tokens/1000).toFixed(1)}k` : tokens;
+        return `<div class="token-bar">
+          <div class="token-bar-label"><span class="name">${model}</span><span class="value">${displayTokens}</span></div>
+          <div class="token-bar-track"><div class="token-bar-fill" style="width: ${pct}%; background: ${color};"></div></div>
+        </div>`;
+      }).join('');
+      // Token summary (no cost estimate - pricing varies by model)
+      const cacheHitPct = inputTokens > 0 ? ((cachedTokens / inputTokens) * 100).toFixed(0) : 0;
+      const fmt = (n) => n > 1000 ? `${(n/1000).toFixed(1)}k` : n;
+      breakdownHtml += `<div class="token-summary">${fmt(inputTokens)} input${cachedTokens > 0 ? ` (${cacheHitPct}% cached)` : ''} • ${fmt(outputTokens)} output</div>`;
+      tokenBreakdown.innerHTML = breakdownHtml;
+
+      if (normalizedEvents.length >= 2) {
+        const duration = (normalizedEvents[normalizedEvents.length - 1].ts - normalizedEvents[0].ts) / 1000;
+        document.getElementById('duration').textContent = duration < 60 ? `${duration.toFixed(0)}s` : `${(duration / 60).toFixed(1)}m`;
+      }
+
+      // Count slow operations (>5s gap)
+      slowOpIndices = [];
+      for (let i = 1; i < normalizedEvents.length; i++) {
+        if (normalizedEvents[i].ts - normalizedEvents[i-1].ts > 5000) {
+          slowOpIndices.push(i);
+        }
+      }
+      document.getElementById('slowOps').textContent = slowOpIndices.length;
+
+      // Tool usage breakdown
+      const toolCounts = {};
+      normalizedEvents.forEach(e => {
+        if (e.toolUses) {
+          e.toolUses.forEach(t => {
+            toolCounts[t.name] = (toolCounts[t.name] || 0) + 1;
+          });
+        }
+      });
+
+      const sortedTools = Object.entries(toolCounts).sort((a, b) => b[1] - a[1]);
+      if (sortedTools.length) {
+        toolSummary.innerHTML = sortedTools.map(([name, count]) =>
+          `<div class="tool-chip" data-tool="${name}"><span class="count">${count}</span><span class="name">${name}</span></div>`
+        ).join('');
+        toolSummary.style.display = 'flex';
+
+        // Click to filter by tool
+        toolSummary.querySelectorAll('.tool-chip').forEach(chip => {
+          chip.addEventListener('click', () => {
+            searchBox.value = chip.dataset.tool;
+            searchQuery = chip.dataset.tool.toLowerCase();
+            renderTimeline();
+          });
+        });
+      }
+    }
+
+    // Jump to slow operations
+    let slowOpCursor = 0;
+    slowOpsBtn.addEventListener('click', () => {
+      if (!slowOpIndices.length) return;
+      slowOpCursor = (slowOpCursor + 1) % slowOpIndices.length;
+      const targetIndex = slowOpIndices[slowOpCursor];
+
+      // Find the event in current filtered view
+      const eventEls = timeline.querySelectorAll('.event');
+      for (const el of eventEls) {
+        const idx = parseInt(el.dataset.index);
+        // Find by approximate position (after filtering, indices shift)
+        if (normalizedEvents[targetIndex] &&
+            el.querySelector('.event-time')?.textContent === new Date(normalizedEvents[targetIndex].ts).toLocaleTimeString()) {
+          el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+          el.classList.add('highlight');
+          setTimeout(() => el.classList.remove('highlight'), 2000);
+          break;
+        }
+      }
+    });
+
+    // Generate standalone shareable HTML
+    function generateShareableHtml(events) {
+      const eventCount = events.length;
+      const duration = events.length >= 2
+        ? ((events[events.length-1].ts - events[0].ts) / 1000).toFixed(0) + 's'
+        : '0s';
+
+      // Calculate stats
+      let inputTokens = 0, outputTokens = 0;
+      events.forEach(e => {
+        if (e.raw?.message?.usage) {
+          inputTokens += e.raw.message.usage.input_tokens || 0;
+          outputTokens += e.raw.message.usage.output_tokens || 0;
+        }
+      });
+      const totalTokens = inputTokens + outputTokens;
+      const tokensDisplay = totalTokens > 1000 ? `${(totalTokens/1000).toFixed(1)}k` : totalTokens;
+      const toolCount = events.filter(e => e.type === 'tool_use' || e.toolUses?.length).length;
+      const errorCount = events.filter(e => e.type === 'tool_error').length;
+
+      return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Trajectory Log (${eventCount} events)</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body { font-family: system-ui, -apple-system, sans-serif; background: #0d1117; color: #c9d1d9; padding: 20px; }
+    h1 { margin-bottom: 10px; color: #58a6ff; font-size: 1.5em; }
+    .meta { font-size: 12px; color: #8b949e; margin-bottom: 20px; }
+    .controls { display: flex; gap: 15px; margin-bottom: 20px; flex-wrap: wrap; align-items: center; }
+    .search-box { padding: 8px 12px; background: #21262d; border: 1px solid #30363d; border-radius: 6px; color: #c9d1d9; width: 250px; }
+    .filters { display: flex; gap: 8px; flex-wrap: wrap; }
+    .filter-btn { padding: 6px 12px; background: #21262d; border: 1px solid #30363d; border-radius: 20px; color: #8b949e; cursor: pointer; font-size: 13px; }
+    .filter-btn.active { background: #388bfd33; border-color: #58a6ff; color: #58a6ff; }
+    .stats { display: flex; gap: 20px; margin-bottom: 20px; padding: 12px 16px; background: #161b22; border-radius: 8px; flex-wrap: wrap; }
+    .stat { text-align: center; min-width: 60px; }
+    .stat-value { font-size: 18px; font-weight: bold; color: #58a6ff; }
+    .stat-label { font-size: 11px; color: #8b949e; }
+    .timeline { position: relative; padding-left: 30px; max-height: calc(100vh - 200px); overflow-y: auto; }
+    .timeline::before { content: ''; position: absolute; left: 8px; top: 0; bottom: 0; width: 2px; background: #30363d; }
+    .event { position: relative; padding: 12px 16px; margin-bottom: 8px; background: #161b22; border: 1px solid #30363d; border-radius: 8px; border-left: 3px solid var(--event-color, #30363d); }
+    .event::before { content: ''; position: absolute; left: -26px; top: 16px; width: 12px; height: 12px; background: var(--event-color, #30363d); border-radius: 50%; border: 2px solid #0d1117; }
+    .event-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .event-type { font-weight: 600; font-size: 12px; text-transform: uppercase; color: var(--event-color, #8b949e); }
+    .event-time { font-size: 11px; color: #8b949e; font-family: monospace; }
+    .event-content { font-size: 13px; line-height: 1.5; max-height: 150px; overflow: hidden; position: relative; }
+    .event-content.expanded { max-height: none; }
+    .event-content pre { background: #0d1117; padding: 8px; border-radius: 4px; font-size: 11px; margin-top: 6px; white-space: pre-wrap; word-break: break-word; max-height: 300px; overflow: auto; }
+    .expand-btn { color: #58a6ff; font-size: 11px; cursor: pointer; margin-top: 4px; display: inline-block; }
+    .event[data-type="user"] { --event-color: #3fb950; }
+    .event[data-type="assistant"] { --event-color: #a371f7; }
+    .event[data-type="tool_use"] { --event-color: #58a6ff; }
+    .event[data-type="tool_result"] { --event-color: #79c0ff; }
+    .event[data-type="tool_error"] { --event-color: #f85149; }
+    .tool-block { background: #0d1117; border-radius: 4px; padding: 8px; border-left: 2px solid #58a6ff; margin-top: 6px; }
+    .tool-block.error { border-left-color: #f85149; }
+    .tool-name { font-weight: 600; color: #58a6ff; font-size: 12px; margin-bottom: 4px; }
+    .thinking-block { background: #1c1c2e; border-left: 2px solid #a371f7; padding: 8px; border-radius: 4px; margin-top: 6px; font-size: 12px; color: #a89ec9; }
+    .thinking-block::before { content: 'thinking'; font-size: 10px; color: #a371f7; text-transform: uppercase; display: block; margin-bottom: 4px; }
+    .sidechain { border-left-style: dashed; opacity: 0.85; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <h1>Trajectory Log</h1>
+  <p class="meta">Exported from trajectory-viz • ${new Date().toLocaleDateString()}</p>
+
+  <div class="stats">
+    <div class="stat"><div class="stat-value">${eventCount}</div><div class="stat-label">Events</div></div>
+    <div class="stat"><div class="stat-value">${duration}</div><div class="stat-label">Duration</div></div>
+    <div class="stat"><div class="stat-value">${toolCount}</div><div class="stat-label">Tool Uses</div></div>
+    ${errorCount > 0 ? `<div class="stat"><div class="stat-value" style="color:#f85149">${errorCount}</div><div class="stat-label">Errors</div></div>` : ''}
+    <div class="stat"><div class="stat-value">${tokensDisplay}</div><div class="stat-label">Tokens</div></div>
+  </div>
+
+  <div class="controls">
+    <input type="text" class="search-box" id="search" placeholder="Search...">
+    <div class="filters" id="filters"></div>
+  </div>
+
+  <div class="timeline" id="timeline"></div>
+
+  <script>
+    const EVENTS = ${JSON.stringify(events)};
+    let activeFilters = new Set();
+    let searchQuery = '';
+
+    function escapeHtml(s) {
+      return s ? s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;') : '';
+    }
+
+    function renderEvent(e) {
+      const time = new Date(e.ts).toLocaleTimeString();
+      let content = escapeHtml(e.content || '');
+
+      if (e.toolUses?.length) {
+        e.toolUses.forEach(t => {
+          content += '<div class="tool-block"><div class="tool-name">' + t.name + '</div>';
+          if (t.input) content += '<pre>' + escapeHtml(JSON.stringify(t.input, null, 2)) + '</pre>';
+          content += '</div>';
+        });
+      }
+      if (e.toolResults?.length) {
+        e.toolResults.forEach(tr => {
+          const cls = tr.isError ? ' error' : '';
+          content += '<div class="tool-block' + cls + '"><div class="tool-name">' + (tr.isError ? '✗ ' : '← ') + 'result</div>';
+          content += '<pre>' + escapeHtml((tr.content || '').substring(0, 2000)) + '</pre></div>';
+        });
+      }
+      if (e.thinking) {
+        content += '<div class="thinking-block">' + escapeHtml(e.thinking.substring(0, 500)) + (e.thinking.length > 500 ? '...' : '') + '</div>';
+      }
+
+      return '<div class="event' + (e.isSidechain ? ' sidechain' : '') + '" data-type="' + e.type + '">' +
+        '<div class="event-header"><span class="event-type">' + e.type.replace(/_/g,' ') + '</span><span class="event-time">' + time + '</span></div>' +
+        '<div class="event-content">' + (content || '<em style="color:#8b949e">empty</em>') + '</div></div>';
+    }
+
+    function render() {
+      let filtered = EVENTS.filter(e => activeFilters.has(e.type));
+      if (searchQuery) {
+        filtered = filtered.filter(e =>
+          (e.content && e.content.toLowerCase().includes(searchQuery)) ||
+          (e.toolUses && e.toolUses.some(t => t.name.toLowerCase().includes(searchQuery)))
+        );
+      }
+      document.getElementById('timeline').innerHTML = filtered.map(renderEvent).join('');
+    }
+
+    // Init filters
+    const types = [...new Set(EVENTS.map(e => e.type))];
+    activeFilters = new Set(types);
+    document.getElementById('filters').innerHTML = types.map(t =>
+      '<button class="filter-btn active" data-type="' + t + '">' + t.replace(/_/g,' ') + '</button>'
+    ).join('');
+    document.getElementById('filters').onclick = e => {
+      if (e.target.classList.contains('filter-btn')) {
+        const t = e.target.dataset.type;
+        activeFilters.has(t) ? activeFilters.delete(t) : activeFilters.add(t);
+        e.target.classList.toggle('active');
+        render();
+      }
+    };
+    document.getElementById('search').oninput = e => { searchQuery = e.target.value.toLowerCase(); render(); };
+    render();
+  <` + `/script>
+<` + `/body>
+<` + `/html>`;
+    }
+  </script>
+</body>
+</html>
